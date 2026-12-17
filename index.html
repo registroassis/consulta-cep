@@ -196,6 +196,9 @@ input::placeholder{color:#9AA4B2}
 .alternativas .btn{text-decoration:none}
 .lista-aviso{margin:8px 0 4px;padding-left:20px}
 .lista-aviso li{margin:3px 0}
+.escolha-bairro{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin-top:16px;padding:12px;border-radius:10px;background:var(--alerta-fundo)}
+.escolha-bairro span{width:100%;font-weight:700;color:var(--alerta);font-size:.9rem}
+.escolha-bairro .btn{padding:9px 12px;font-size:.88rem}
 
 /* ---------- Cartão do resultado ---------- */
 .cartao{
@@ -865,7 +868,7 @@ function selecionar(i, novaBusca) {
 
   let selo;
   if (item._multiplo) {
-    selo = `<span class="selo selo-alerta">⚠ Esta rua tem ${item._multiplo} CEPs, conforme o trecho/numeração — preencha a Vila/Bairro ou escolha na lista abaixo</span>`;
+    selo = `<span class="selo selo-alerta">⚠ Esta rua tem ${item._multiplo} CEPs, conforme o trecho/numeração — toque no bairro do endereço</span>`;
   } else if (item._numExato) {
     selo = `<span class="selo selo-ok">✓ CEP exclusivo do número ${esc(estado.numero)}</span>`;
   } else if (estado.numero && item._naFaixa === true) {
@@ -881,6 +884,19 @@ function selecionar(i, novaBusca) {
   }
 
   desenharCartao(item, estado.numero, selo);
+
+  // Rua com vários CEPs por bairro: botões para escolher o bairro com um toque
+  if (item._multiplo) {
+    const opcoes = estado.resultados
+      .map((r, idx) => ({ r, idx }))
+      .filter(o => o.r.localidade === item.localidade && o.r.logradouro === item.logradouro && !o.r._numExato);
+    const caixa = document.createElement('div');
+    caixa.className = 'escolha-bairro';
+    caixa.innerHTML = '<span>Em qual bairro fica o endereço?</span>' + opcoes.map(o =>
+      `<button type="button" class="btn ${o.idx === i ? 'btn-ouro' : 'btn-sec'}" data-i="${o.idx}">${esc(o.r.bairro || 'Sem bairro')} · ${esc(formatarCep(o.r.cep))}</button>`).join('');
+    cartao.querySelector('.cartao-topo').after(caixa);
+    caixa.querySelectorAll('button').forEach(b => b.onclick = () => selecionar(+b.dataset.i, false));
+  }
 
   // Marca o item escolhido na lista
   lista.querySelectorAll('.item').forEach((el, idx) => el.classList.toggle('selecionado', idx === i));
