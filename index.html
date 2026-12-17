@@ -426,8 +426,8 @@ const UF = 'SP';
 const CIDADES = {
   'Assis':    { cepGeral: null },
   'Tarumã':   { cepGeral: '19820000' },  // tem CEP por rua/bairro; ruas sem CEP próprio usam o geral
-  'Echaporã': { cepGeral: '19830000' },
-  'Florínea': { cepGeral: '19870000' }
+  'Echaporã': { cepGeral: '19830000' },  // tem CEP por rua/bairro; ruas sem CEP próprio usam o geral
+  'Florínea': { cepGeral: '19870000' }   // tem CEP por rua/bairro; ruas sem CEP próprio usam o geral
 };
 const MAX_HISTORICO = 10;
 const CHAVE_HISTORICO = 'consultaCep.historico';
@@ -505,8 +505,26 @@ function limparRua(txt) {
   while (palavras.length > 1 && PREFIXOS.includes(palavras[0].toLowerCase())) {
     palavras.shift();
   }
+  // Abreviações comuns viram a palavra inteira (Dr. → Doutor) e "24 de Maio" → "Vinte e Quatro de Maio"
+  palavras = palavras.flatMap((p, i) => {
+    const m = p.toLowerCase();
+    if (ABREVIACOES[m]) return [ABREVIACOES[m]];
+    if (/^\d{1,2}$/.test(m) && +m >= 1 && +m <= 31 && (palavras[i + 1] || '').toLowerCase() === 'de') {
+      return NUM_EXTENSO[+m].split(' ');
+    }
+    return [p];
+  });
   return palavras.join(' ');
 }
+
+/* Abreviações usadas em endereços */
+const ABREVIACOES = { dr: 'doutor', dra: 'doutora', cel: 'coronel', cap: 'capitao', cpt: 'capitao', pe: 'padre', pde: 'padre',
+  prof: 'professor', profa: 'professora', sto: 'santo', sta: 'santa', gal: 'general', gen: 'general', ver: 'vereador',
+  pres: 'presidente', eng: 'engenheiro', mal: 'marechal', alm: 'almirante', sen: 'senador', dep: 'deputado',
+  gov: 'governador', ten: 'tenente', sgt: 'sargento', maj: 'major', cons: 'conselheiro', dom: 'dom', n: 'nossa', sra: 'senhora' };
+const NUM_EXTENSO = ['', 'um', 'dois', 'tres', 'quatro', 'cinco', 'seis', 'sete', 'oito', 'nove', 'dez', 'onze', 'doze', 'treze',
+  'quatorze', 'quinze', 'dezesseis', 'dezessete', 'dezoito', 'dezenove', 'vinte', 'vinte e um', 'vinte e dois', 'vinte e tres',
+  'vinte e quatro', 'vinte e cinco', 'vinte e seis', 'vinte e sete', 'vinte e oito', 'vinte e nove', 'trinta', 'trinta e um'];
 
 /** Tipo do logradouro pelo prefixo (rua, avenida, praça...), ou '' se não informado */
 const TIPOS = { r: 'rua', rua: 'rua', av: 'avenida', ave: 'avenida', avenida: 'avenida', praca: 'praca', pca: 'praca', pc: 'praca', pr: 'praca',
@@ -758,6 +776,20 @@ form.addEventListener('submit', async (ev) => {
     return;
   }
 
+  // Digitou o nome exato de um bairro no campo Rua (ex.: "Vila Xavier"): mostra os CEPs do bairro
+  const comoBairro = limparBairro(ruaDigitada);
+  if (!filtroBairro && comoBairro.length >= 4 &&
+      BASE_ASSIS.some(([, , bairro]) => limparBairro(bairro) === comoBairro) &&
+      !BASE_ASSIS.some(([, nome]) => chaveNome(nome) === ruaBusca.toLowerCase())) {
+    const doBairro = listarBairro(comoBairro).filter(i => limparBairro(i.bairro) === comoBairro);
+    estado = { resultados: doBairro, numero: numeroTxt, idHistorico: null, listaBairro: true };
+    mostrarMensagem('info', 'Isso é o nome de um bairro',
+      `"${esc(ruaDigitada)}" é um bairro, não uma rua. Abaixo estão todos os CEPs dele — toque na rua do endereço.`);
+    mostrarLista();
+    titLista.textContent = `${doBairro.length} CEPs em "${ruaDigitada}" — toque para escolher`;
+    return;
+  }
+
   // Validação: pelo menos 3 letras
   if (ruaBusca.replace(/[^a-z0-9]/gi, '').length < 3) {
     mostrarMensagem('alerta', 'Nome da rua muito curto', 'Digite pelo menos 3 letras do nome da rua (ou só a Vila/Bairro para ver todos os CEPs dela).');
@@ -960,27 +992,120 @@ function mostrarLista() {
   painelLista.classList.remove('oculto');
 }
 
-/** Nenhum resultado em nenhuma cidade */
-function mostrarNaoEncontrado(ruaBusca, ruaDigitada, numeroTxt, falharam) {
-  // Sugere a palavra mais longa do nome (ex.: "Rui Barbosa" → "Barbosa")
-  const palavras = ruaBusca.split(' ').filter(p => p.length >= 3);
-  const sugestao = palavras.sort((a, b) => b.length - a.length)[0];
-  const botao = (sugestao && sugestao.toLowerCase() !== ruaBusca.toLowerCase())
-    ? ` <button type="button" class="btn-link" id="btnSugestao">Buscar só por "${esc(sugestao)}"</button>`
-    : '';
+/* ---------- Diagnóstico quando não encontra ---------- */
 
-  // Cidades de CEP único não aparecem na busca por rua: informa o CEP geral delas
+/** Distância de edição (quantas letras trocar para um texto virar o outro) */
+function distancia(a, b) {
+  const m = a.length, n = b.length;
+  let ant = Array.from({ length: n + 1 }, (_, j) => j);
+  for (let i = 1; i <= m; i++) {
+    const at = [i];
+    for (let j = 1; j <= n; j++) {
+      at[j] = Math.min(ant[j] + 1, at[j - 1] + 1, ant[j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1));
+    }
+    ant = at;
+  }
+  return ant[n];
+}
+
+/** Semelhança de 0 a 1 entre o que foi digitado e um nome da base */
+function semelhanca(busca, nome) {
+  const total = 1 - distancia(busca, nome) / Math.max(busca.length, nome.length);
+  // palavra a palavra: tolera 1 letra errada em palavras de 4+ letras
+  const pb = busca.split(' ').filter(p => p.length >= 3), pn = nome.split(' ');
+  if (!pb.length) return total;
+  const acertos = pb.filter(p => pn.some(q => q === p || (p.length >= 4 && distancia(p, q) <= (p.length >= 7 ? 2 : 1)))).length;
+  return Math.max(total, (acertos / pb.length) * 0.92);
+}
+
+/** Ruas parecidas com o que foi digitado (para erro de digitação ou nome diferente) */
+function ruasParecidas(ruaBusca, limite = 5) {
+  const busca = ruaBusca.toLowerCase();
+  const vistos = new Map();
+  for (const [cep, nome, bairro, numExato, cidade] of BASE_ASSIS) {
+    if (numExato) continue;
+    const chave = (cidade || 'Assis') + '|' + nome;
+    if (vistos.has(chave)) continue;
+    vistos.set(chave, { nome, cidade: cidade || 'Assis', nota: semelhanca(busca, chaveNome(nome)) });
+  }
+  return [...vistos.values()].filter(v => v.nota >= 0.6).sort((a, b) => b.nota - a.nota).slice(0, limite);
+}
+
+/** O texto digitado é o nome de um bairro? */
+function bairroComEsseNome(ruaBusca) {
+  const busca = ' ' + ruaBusca.toLowerCase() + ' ';
+  for (const [, , bairro, , cidade] of BASE_ASSIS) {
+    const chave = ' ' + limparBairro(bairro) + ' ';
+    if (chave.trim() && (chave === busca || (busca.trim().length >= 4 && chave.includes(busca)))) return { bairro, cidade: cidade || 'Assis' };
+  }
+  return null;
+}
+
+/** Nenhum resultado em nenhuma cidade: explica o motivo (ou os motivos possíveis) */
+function mostrarNaoEncontrado(ruaBusca, ruaDigitada, numeroTxt, falharam) {
+  const busca = ruaBusca.toLowerCase();
+  const motivos = [];
+  let titulo = 'Nenhum CEP encontrado. Confira o nome da rua.';
+  let acoes = '';
+
+  // a) digitou o nome de uma cidade
+  const cidade = Object.keys(CIDADES).find(c => semAcento(c).toLowerCase() === semAcento(busca));
+  // b) digitou o nome de um bairro
+  const bairro = cidade ? null : bairroComEsseNome(busca);
+  // c) erro de digitação / nome diferente no cadastro
+  const parecidas = ruasParecidas(ruaBusca);
+
+  if (cidade) {
+    titulo = 'Isso é o nome de uma cidade, não de uma rua';
+    motivos.push(`"${esc(ruaDigitada)}" é uma das cidades atendidas. Digite o nome da <b>rua</b>; a cidade o site descobre sozinho.`);
+  } else if (bairro) {
+    titulo = 'Isso parece o nome de um bairro';
+    motivos.push(`"${esc(bairro.bairro)}" é um bairro de ${esc(bairro.cidade)}. Para ver os CEPs dele, deixe a Rua em branco e preencha a <b>Vila/Bairro</b>.`);
+    acoes += `<button type="button" class="btn btn-ouro" data-bairro="${esc(bairro.bairro)}">Ver CEPs de ${esc(bairro.bairro)}</button>`;
+  }
+  if (parecidas.length) {
+    if (!cidade && !bairro) titulo = 'Nenhuma rua com esse nome exato. Você quis dizer:';
+    motivos.push(parecidas[0].nota >= 0.85
+      ? 'Provável <b>erro de digitação</b> (uma ou duas letras diferentes) ou o nome está escrito de outro jeito no cadastro dos Correios.'
+      : 'O nome digitado não bate com nenhuma rua, mas há ruas parecidas — pode ser erro de digitação ou o nome completo é diferente.');
+    acoes += parecidas.map(p =>
+      `<button type="button" class="btn btn-sec" data-rua="${esc(p.nome)}">${esc(p.nome)} · ${esc(p.cidade)}</button>`).join('');
+  }
+  if (!motivos.length) {
+    // não dá para saber o motivo exato: lista os possíveis
+    titulo = 'Nenhum CEP encontrado';
+    motivos.push('Não encontrei nenhuma rua parecida nas 4 cidades. Os motivos possíveis são:' +
+      '<ul class="lista-aviso">' +
+      '<li><b>Nome diferente no cadastro dos Correios</b> — a rua pode ter um nome oficial diferente do usado no dia a dia (ex.: nome completo de uma pessoa, ou o nome antigo/novo após mudança de nome).</li>' +
+      '<li><b>Rua nova ou loteamento recente</b> — ainda sem CEP próprio nos Correios; nesse caso vale o CEP geral da cidade (abaixo).</li>' +
+      '<li><b>Rua sem CEP próprio</b> — algumas ruas usam o CEP geral da cidade ou de uma rua vizinha.</li>' +
+      '<li><b>Endereço de outra cidade</b> — o site só busca em Assis, Tarumã, Echaporã e Florínea.</li>' +
+      '<li><b>Digitação muito diferente</b> — tente só uma palavra do nome (ex.: o sobrenome).</li></ul>');
+  }
+  if (falharam && falharam.length) motivos.push(`Não foi possível consultar ${esc(falharam.join(', '))} agora (falha de conexão).`);
+
+  // Sugestão de buscar só por uma parte do nome
+  const palavras = ruaBusca.split(' ').filter(p => p.length >= 4);
+  const parte = palavras.sort((x, y) => y.length - x.length)[0];
+  if (parte && parte.toLowerCase() !== busca && !parecidas.length) {
+    acoes += `<button type="button" class="btn btn-sec" data-rua="${esc(parte)}">Buscar só por "${esc(parte)}"</button>`;
+  }
+
   const gerais = Object.entries(CIDADES).filter(([, c]) => c.cepGeral)
     .map(([nome, c]) => `<li><b>${esc(nome)}</b> – CEP geral <b>${formatarCep(c.cepGeral)}</b></li>`).join('');
 
-  mostrarMensagem('alerta', 'Nenhum CEP encontrado. Confira o nome da rua.',
-    'Tente digitar só uma parte do nome (por exemplo, apenas o sobrenome ou a palavra principal).' + botao +
-    (gerais ? `<div style="margin-top:10px">Se o endereço for numa destas cidades e a rua não tiver CEP próprio, use o CEP geral:</div><ul class="lista-aviso">${gerais}</ul>` : '') +
-    (falharam && falharam.length ? `<div>Não foi possível consultar ${esc(falharam.join(', '))} agora (falha de conexão).</div>` : '') +
+  mostrarMensagem('alerta', titulo,
+    motivos.map(m => `<div style="margin-top:6px">${m}</div>`).join('') +
+    (acoes ? `<div class="alternativas">${acoes}</div>` : '') +
+    (gerais ? `<div style="margin-top:12px">Se for rua sem CEP próprio, use o CEP geral da cidade:</div><ul class="lista-aviso">${gerais}</ul>` : '') +
     linksAlternativos(ruaDigitada, numeroTxt));
-  if (botao) {
-    $('btnSugestao').onclick = () => { campoRua.value = sugestao; form.requestSubmit(); };
-  }
+
+  caixaMsg.querySelectorAll('button[data-rua]').forEach(btn => btn.onclick = () => {
+    campoRua.value = btn.dataset.rua; form.requestSubmit();
+  });
+  caixaMsg.querySelectorAll('button[data-bairro]').forEach(btn => btn.onclick = () => {
+    campoRua.value = ''; campoBairro.value = btn.dataset.bairro; form.requestSubmit();
+  });
 }
 
 
